@@ -801,6 +801,7 @@ jobs:
               this.appVersions.push({ label, version })
               this.hostProofs.push({ label, hosts })
               log(`[${this.name}:${label}] version=${version} hosts=${JSON.stringify(hosts)}`)
+              await this.page.evaluate(() => window.api?.starNag?.disable?.()).catch(() => {})
               await this.installToastRecorder()
               await this.dismissPopups()
               return { browser: this.browser, page: this.page }
@@ -965,12 +966,12 @@ jobs:
             }
 
             async ptyWrite(ptyId, text) {
-              await this.page.evaluate(({ id, t }) => window.api.pty.write(id, t, 'driving'), { id: ptyId, t: text })
           END
       - name: Prepare fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'END'
+              await this.page.evaluate(({ id, t }) => window.api.pty.write(id, t, 'driving'), { id: ptyId, t: text })
             }
 
             async getScreenText(ptyId) {
@@ -1030,17 +1031,46 @@ jobs:
 
             async switchProviderUI(provider, targetLabel) {
               log(`[${this.name}] UI switch ${provider} -> ${targetLabel}`)
+              await this.dismissPopups()
               const direct = this.page.locator(`button[aria-label*="Open ${provider} details and account switcher" i]`).first()
               const hasDirect = await direct.waitFor({ state: 'visible', timeout: 1500 }).then(() => true, () => false)
               if (hasDirect) {
                 await direct.click({ force: true })
               } else {
-                const usageBtn = this.page.locator('button[data-usage-trigger]:visible, button[aria-label="Usage"]:visible').first()
+                const usageBtn = this.page
+                  .locator('div[data-usage-row]:not([aria-hidden="true"]) button[data-usage-trigger]:visible, button[aria-label="Usage"]:visible')
+                  .first()
                 await usageBtn.waitFor({ state: 'visible', timeout: 8000 })
-                await usageBtn.click({ force: true })
+                for (let attempt = 1; attempt <= 2; attempt++) {
+                  await usageBtn.click({ force: true })
+                  const menuVisible = await this.page
+                    .locator('[role="menu"]:visible')
+                    .first()
+                    .waitFor({ state: 'visible', timeout: 2000 })
+                    .then(() => true, () => false)
+                  if (menuVisible) break
+                  await sleep(300)
+                }
                 await sleep(300)
-                const sub = this.page.locator(`[role="menu"] :text-is("${provider}")`).first()
-                await sub.waitFor({ state: 'visible', timeout: 6000 })
+                const sub = this.page
+                  .locator(`[data-slot="dropdown-menu-sub-trigger"]:has-text("${provider}"), [role="menu"] :text-is("${provider}")`)
+                  .first()
+                const subVisible = await sub.waitFor({ state: 'visible', timeout: 6000 }).then(() => true, () => false)
+                if (!subVisible) {
+                  const diag = await this.page
+                    .evaluate(() => ({
+                      menus: [...document.querySelectorAll('[role="menu"]')].map((el) => (el.textContent || '').replace(/\s+/g, ' ').trim()),
+                      dialogs: [...document.querySelectorAll('[role="dialog"]')].map((el) => (el.textContent || '').replace(/\s+/g, ' ').trim()),
+                      usageTriggers: [...document.querySelectorAll('button[data-usage-trigger], button[aria-label="Usage"]')].map((el) => ({
+                        aria: el.getAttribute('aria-label'),
+                        text: (el.textContent || '').replace(/\s+/g, ' ').trim(),
+                        hidden: Boolean(el.closest('[aria-hidden="true"], [inert]'))
+                      }))
+                    }))
+                    .catch(() => null)
+                  log(`[${this.name}] switchProviderUI menu diag: ${JSON.stringify(diag)}`)
+                  throw new Error(`Provider submenu "${provider}" not visible in Usage menu`)
+                }
                 await sub.hover({ force: true })
                 await sleep(350)
               }
@@ -1241,6 +1271,11 @@ jobs:
                 await env.ptyWrite(panes['quit-editor'].ptyId, '/exit\r')
                 await env.waitScreen(panes['quit-editor'].ptyId, /\$\s*$/, 10_000)
                 await env.ptyWrite(panes['quit-editor'].ptyId, 'vim -u NONE -n --cmd "set t_ti= t_te=" draft-quit.txt\r')
+          END
+      - name: Prepare fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'END'
                 await sleep(700)
                 await env.ptyWrite(panes['quit-editor'].ptyId, 'iUNSAVED_QUIT_MANUAL')
                 await env.waitScreen(panes['quit-editor'].ptyId, /UNSAVED_QUIT_MANUAL/, 10_000)
@@ -1271,11 +1306,6 @@ jobs:
                   afterIdx,
                   'live pane restarted on B'
                 )
-          END
-      - name: Prepare fixture
-        shell: bash
-        run: |
-          cat >> drive.mjs <<'END'
                 await sleep(3000)
 
                 const procsAfter = env.listMyProcs()
@@ -1546,6 +1576,11 @@ jobs:
                   'orchestration.workerStart',
                   {
                     from: coordHandle,
+          END
+      - name: Prepare fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'END'
                     run: runId,
                     worktree: `path:${env.repoDir}`,
                     agent: 'antigravity',
@@ -1576,11 +1611,6 @@ jobs:
                 const stop = await env.stopGraceful()
                 workerRuns.push({
                   round: i,
-          END
-      - name: Prepare fixture
-        shell: bash
-        run: |
-          cat >> drive.mjs <<'END'
                   passed: sameConv && bStarts.length === 1 && bPrompts.length === 1 && list.selectedAccountId === ids.b && list.activeAccountId === ids.b && hostProof.allMatchPackaged && stop.graceful,
                   workerMode: started?.mode?.mode || null,
                   convId: startA.conversationId,
@@ -1851,6 +1881,11 @@ jobs:
                   .locator('[data-sonner-toast] button:visible, [role="dialog"] button:visible')
                   .filter({ hasText: /Restart now|Restart \d+|Restart session|^Restart$/i })
                   .first()
+          END
+      - name: Prepare fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'END'
                 await restartNowBtn.waitFor({ state: 'visible', timeout: 15_000 })
 
                 // Before clicking Restart, exit shellLate to bare bash and record its PID + partial command
@@ -1881,11 +1916,6 @@ jobs:
                   const pIdx = env.readClaudeEvents().length
                   await env.ptyWrite(newLivePty.id, 'VERIFY_CLAUDE_B\r')
                   promptB = (
-          END
-      - name: Prepare fixture
-        shell: bash
-        run: |
-          cat >> drive.mjs <<'END'
                     await env.waitEventFrom(
                       env.claudeLogPath,
                       (e) => e.event === 'prompt' && e.account === 'B' && e.conversationId === startLive.conversationId,
@@ -2156,6 +2186,11 @@ jobs:
               for (const tag of ['c', 'b', 'a']) {
                 await env.rpc('accounts.antigravitySelect', { target: { runtime: 'host' }, accountId: ids[tag], runningSessions: 'keep' })
                 const l = await env.rpc('accounts.antigravityList', { runtime: 'host' })
+          END
+      - name: Prepare fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'END'
                 const tok = env.readAgyTokenDisk()?.token?.access_token || ''
                 loginChecks[tag] = {
                   selected: l.selectedAccountId === ids[tag],
@@ -2185,11 +2220,7 @@ jobs:
                 afterRemoveCount: afterRemoveList.accounts.length,
                 loginChecks
               })
-          END
-      - name: Prepare fixture
-        shell: bash
-        run: |
-          cat >> drive.mjs <<'END'
+
               // --------------------------------------------------------
               // K7: Now set B selected (C still named 'Account C revised 10'),
               //     open terminals on B (agy + codex + claude), cold-restart Orca,
@@ -2460,6 +2491,11 @@ jobs:
                 (value) => ({ value }),
                 (err) => ({ error: String(err?.message || err) })
               ).finally(() => {
+          END
+      - name: Prepare fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'END'
                 done = true
               })
 
@@ -2490,11 +2526,6 @@ jobs:
               const refused = evs.filter((e) => e.event === 'refused').length
               const bReplies = evs.filter((e) => e.account === 'B' && e.action === 'reply').length
               const acceptedRenewed = evs.some((e) => e.account === 'B' && e.event === 'accepted' && String(e.slot || '').includes('agy-sessions'))
-          END
-      - name: Prepare fixture
-        shell: bash
-        run: |
-          cat >> drive.mjs <<'END'
               const stop = await env.stopGraceful()
 
               const stallOk = !isStall || (elapsedMs >= 25_000 && elapsedMs <= 42_000)
@@ -2660,25 +2691,26 @@ jobs:
               const ptysBeforeQuit = (await env.ptys()).map((p) => ({ id: p.id, paneKey: p.paneKey }))
               const hookDbPath = path.join(env.userData, 'agent-hooks', 'last-status.db')
               const readLastStatus = () =>
-                sqliteQueryJson(hookDbPath, 'SELECT key, value FROM rows;').map((r) => {
+                sqliteQueryJson(hookDbPath, 'SELECT pane_key, key, value FROM rows;').map((r) => {
                   try {
                     const v = JSON.parse(r.value)
                     return {
+                      paneKey: r.pane_key ?? v?.paneKey ?? null,
                       key: r.key,
-                      agentType: v?.agentType ?? null,
-                      state: v?.state ?? null,
-                      terminationReason: v?.terminationReason ?? null,
-                      usageLimit: v?.usageLimit ?? null,
-                      providerSession: v?.providerSession ?? null
+                      agentType: v?.agentType ?? v?.payload?.agentType ?? null,
+                      state: v?.state ?? v?.payload?.state ?? null,
+                      terminationReason: v?.terminationReason ?? v?.payload?.terminationReason ?? null,
+                      usageLimit: v?.usageLimit ?? v?.payload?.usageLimit ?? null,
+                      providerSession: v?.providerSession ?? v?.payload?.providerSession ?? null
                     }
                   } catch {
-                    return { key: r.key }
+                    return { paneKey: r.pane_key ?? null, key: r.key }
                   }
                 })
               const lastStatusBeforeQuit = readLastStatus()
               const agentListBeforeQuit = await env.rpc('agent.list', {}).catch((e) => ({ error: String(e?.message || e) }))
               const agyTabBeforeQuit = tabsBeforeQuit.find((t) => t.tabId === agyTabId) || null
-              const agyHookBeforeQuit = lastStatusBeforeQuit.find((r) => r.key === agyPane.paneKey) || null
+              const agyHookBeforeQuit = lastStatusBeforeQuit.find((r) => r.paneKey === agyPane.paneKey && r.key === 'entry') || null
 
               const hostBefore = env.inspectTerminalHostProof()
               const stop1 = await env.stopGraceful()
@@ -2693,25 +2725,68 @@ jobs:
                 } catch {}
               }
               savedRecords.lastStatusAfterQuit = readLastStatus()
-              const profDbPath = path.join(env.userData, 'profiles', 'local-default', 'profile-state.db')
+              const findProfileDb = () => {
+                const direct = path.join(env.userData, 'profile-state.db')
+                if (fs.existsSync(direct)) return direct
+                const profDir = path.join(env.userData, 'profiles')
+                if (fs.existsSync(profDir)) {
+                  for (const entry of fs.readdirSync(profDir)) {
+                    const p = path.join(profDir, entry, 'profile-state.db')
+                    if (fs.existsSync(p)) return p
+                  }
+                }
+                return null
+              }
               const readWorkspaceSession = () => {
-                const rows = sqliteQueryJson(profDbPath, "SELECT payload FROM profile_state_documents WHERE domain='workspaceSession';")
-                if (!rows[0]?.payload) return null
-                try {
-                  return JSON.parse(rows[0].payload)
-                } catch {
-                  return null
+                const dbPath = findProfileDb()
+                if (!dbPath) return { dbPath: null, sleepingAgentSessionsByPaneKey: null, activeTerminalTabByWorktree: null, terminalTabsSummary: [] }
+                const docRows = sqliteQueryJson(dbPath, "SELECT payload FROM profile_state_documents WHERE domain='workspaceSession';")
+                let doc = null
+                if (docRows[0]?.payload) {
+                  try { doc = JSON.parse(docRows[0].payload) } catch {}
+                }
+                const partRows = sqliteQueryJson(
+                  dbPath,
+                  "SELECT part_key, payload FROM profile_state_document_parts WHERE domain='workspaceSession';"
+                )
+                const sleeping = { ...(doc?.sleepingAgentSessionsByPaneKey || {}) }
+                let activeTab = doc?.activeTerminalTabByWorktree ?? null
+                const tabsSummary = []
+                for (const pr of partRows) {
+                  try {
+                    const val = JSON.parse(pr.payload)
+                    if (pr.part_key === 'sleepingAgentSessionsByPaneKey' && val && typeof val === 'object') {
+                      Object.assign(sleeping, val)
+                    } else if (pr.part_key.startsWith('sleepingAgentSessionsByPaneKey:')) {
+                      sleeping[pr.part_key.slice('sleepingAgentSessionsByPaneKey:'.length)] = val
+                    } else if (pr.part_key === 'activeTerminalTabByWorktree') {
+                      activeTab = val
+                    } else if (pr.part_key.startsWith('terminalTabsByWorktree') && Array.isArray(val)) {
+                      for (const t of val) tabsSummary.push({ id: t.id, title: t.title, customTitle: t.customTitle })
+                    }
+                  } catch {}
+                }
+                return {
+                  dbPath: path.relative(env.userData, dbPath),
+                  partKeysCount: partRows.length,
+                  sleepingAgentSessionsByPaneKey: Object.keys(sleeping).length ? sleeping : null,
+                  activeTerminalTabByWorktree: activeTab,
+                  terminalTabsSummary: tabsSummary.length
+                    ? tabsSummary
+                    : Object.values(doc?.terminalTabsByWorktree ?? {})
+                        .flat()
+                        .map((t) => ({ id: t.id, title: t.title, customTitle: t.customTitle }))
                 }
               }
               const wsBeforeBoot2 = readWorkspaceSession()
-              savedRecords.sleepingAgentSessionsByPaneKey = wsBeforeBoot2?.sleepingAgentSessionsByPaneKey ?? null
-              savedRecords.agySleepingRecord = wsBeforeBoot2?.sleepingAgentSessionsByPaneKey?.[agyPane.paneKey] ?? null
-              savedRecords.codexSleepingRecord = wsBeforeBoot2?.sleepingAgentSessionsByPaneKey?.[codexPane.paneKey] ?? null
-              savedRecords.claudeSleepingRecord = wsBeforeBoot2?.sleepingAgentSessionsByPaneKey?.[claudePane.paneKey] ?? null
-              savedRecords.activeTerminalTabByWorktree = wsBeforeBoot2?.activeTerminalTabByWorktree ?? null
-              savedRecords.terminalTabsSummary = Object.values(wsBeforeBoot2?.terminalTabsByWorktree ?? {})
-                .flat()
-                .map((t) => ({ id: t.id, title: t.title, customTitle: t.customTitle }))
+              savedRecords.profileDbPath = wsBeforeBoot2.dbPath
+              savedRecords.profilePartKeysCount = wsBeforeBoot2.partKeysCount
+              savedRecords.sleepingAgentSessionsByPaneKey = wsBeforeBoot2.sleepingAgentSessionsByPaneKey
+              savedRecords.agySleepingRecord = wsBeforeBoot2.sleepingAgentSessionsByPaneKey?.[agyPane.paneKey] ?? null
+              savedRecords.codexSleepingRecord = wsBeforeBoot2.sleepingAgentSessionsByPaneKey?.[codexPane.paneKey] ?? null
+              savedRecords.claudeSleepingRecord = wsBeforeBoot2.sleepingAgentSessionsByPaneKey?.[claudePane.paneKey] ?? null
+              savedRecords.activeTerminalTabByWorktree = wsBeforeBoot2.activeTerminalTabByWorktree
+              savedRecords.terminalTabsSummary = wsBeforeBoot2.terminalTabsSummary
 
               // Cold restart on same userData, HOME, and private D-Bus + mock.py
               const agyBoot2Idx = env.readAgyEvents().length
@@ -2721,6 +2796,11 @@ jobs:
               const readBoot2Lines = () => (fs.existsSync(boot2LogPath) ? fs.readFileSync(boot2LogPath, 'utf8').split('\n') : [])
 
               await env.launch('boot2')
+          END
+      - name: Prepare fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'END'
               await sleep(3000)
 
               const listAfter = await env.rpc('accounts.antigravityList', { runtime: 'host' })
@@ -2795,11 +2875,6 @@ jobs:
               // Capture screenshot on trial 1 or whenever click 1 did not bring agy back
               if (trialNum === 1 || !agyStartClick1) {
                 await env.snap(`k7-${buildTag}-r${trialNum}-agy-tab.png`)
-          END
-      - name: Prepare fixture
-        shell: bash
-        run: |
-          cat >> drive.mjs <<'END'
               }
 
               // If click 1 did not start agy, test sleeping overlay click AND pass-2 (switch away & back)
@@ -2875,11 +2950,16 @@ jobs:
               const probeAfter = { agy: false, codex: false, claude: false }
               const agyPtyFinal = ptysAfterAll.find((p) => p.paneKey === agyPane.paneKey)
               if (agyPtyFinal && agyResumed) {
+                await env.focusTab(agyPane.paneKey).catch(() => {})
                 const idx = env.readAgyEvents().length
                 await env.ptyWrite(agyPtyFinal.id, `PROBE_K7_AGY_R${trialNum}\r`)
                 probeAfter.agy = await env
                   .waitAgyEvent((e) => e.event === 'terminal/prompt' && e.account === 'B' && e.conversationId === agyStart.conversationId, 10_000, idx)
                   .then(() => true, () => false)
+                if (trialNum === 1) {
+                  await sleep(300)
+                  await env.snap(`k7-${buildTag}-r1-agy-resumed.png`)
+                }
               }
               const codexPtyFinal = ptysAfterAll.find((p) => p.paneKey === codexPane.paneKey)
               if (codexPtyFinal && codexResumed) {
@@ -3021,6 +3101,11 @@ jobs:
               click1AgyWokeCount: `${trials.filter((t) => t.click1OnAgyTab?.mainGotStartRequest?.agyStarted).length}/3`,
               trials
             })
+          END
+      - name: Prepare fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'END'
           }
 
           async function main() {
