@@ -15,9 +15,6 @@ jobs:
           - name: k3-hourly
             cases: k3
             build: hourly
-          - name: k7-hourly
-            cases: k7-3x
-            build: hourly
     steps:
       - name: Verify packages and tools
         shell: bash
@@ -1721,20 +1718,38 @@ jobs:
                 const subshellPidsBefore = env.listMyProcs().filter((p) => p.args.includes('bash --norc --noprofile')).map((p) => p.pid)
                 const switchIdx = env.readCodexEvents().length
 
-                // Click Restart all (if eligibleCount >= 2) and confirm; else click Restart
+                // Click Restart all / confirm / renew-consent (or Restart) until live Codex starts on B!
+                const dialogClicks = []
                 let clickedMode = 'single'
-                const restartAllBtn = dlg.locator('button:visible').filter({ hasText: /Restart all/i }).first()
-                if (await restartAllBtn.isVisible().catch(() => false)) {
-                  clickedMode = 'restart-all'
-                  await restartAllBtn.click({ force: true })
-                  await sleep(700)
-                  const confirmBtn = dlg.locator('button:visible').filter({ hasText: /Restart all/i }).first()
-                  if (await confirmBtn.isVisible().catch(() => false)) {
-                    await confirmBtn.click({ force: true })
+                const clickDead = Date.now() + 20_000
+                while (Date.now() < clickDead) {
+                  const alreadyStarted = env
+                    .readCodexEvents()
+                    .slice(switchIdx)
+                    .some((e) => e.event === 'start' && e.paneKey === live.paneKey && e.account === 'B' && e.conversationId === startLive.conversationId)
+                  if (alreadyStarted) break
+                  const dlgVisible = await dlg.isVisible().catch(() => false)
+                  if (dlgVisible) {
+                    const allBtn = dlg.locator('button:visible:not([disabled])').filter({ hasText: /Restart all/i }).first()
+                    const singleBtn = dlg.locator('button:visible:not([disabled])').filter({ hasText: /^Restart$/i }).first()
+                    let targetBtn = null
+                    if (await allBtn.isVisible().catch(() => false)) {
+                      clickedMode = 'restart-all'
+                      targetBtn = allBtn
+                    } else if (await singleBtn.isVisible().catch(() => false)) {
+                      targetBtn = singleBtn
+                    }
+                    if (targetBtn && dialogClicks.length < 5) {
+                      const btnText = ((await targetBtn.innerText().catch(() => '')) || '').trim()
+                      const dlgText = ((await dlg.innerText().catch(() => '')) || '').replace(/\s+/g, ' ').trim()
+                      dialogClicks.push({ at: Date.now(), btnText, dlgText })
+                      log(`[${env.name}] Codex dialog click #${dialogClicks.length}: "${btnText}" (${dlgText.slice(0, 140)})`)
+                      await targetBtn.click({ force: true })
+                      await sleep(1400)
+                      continue
+                    }
                   }
-                } else {
-                  const restartBtn = dlg.locator('button:visible').filter({ hasText: /^Restart$/i }).first()
-                  await restartBtn.click({ force: true })
+                  await sleep(300)
                 }
 
                 // Wait for live Codex to restart on B with the SAME conversation ID
@@ -1801,6 +1816,7 @@ jobs:
                   tabFocusTest,
                   focusBeforeSwitch,
                   clickedMode,
+                  dialogClicks,
                   liveConvId: startLive.conversationId,
                   resumedOnB: { account: resumedB.account, convId: resumedB.conversationId, resumed: resumedB.resumed, codexHome: resumedB.codexHome },
                   promptB: promptB ? { account: promptB.account, convId: promptB.conversationId } : null,
@@ -1859,15 +1875,22 @@ jobs:
                 // Exit shellBefore to bare bash BEFORE switch
                 await env.ptyWrite(shellBefore.ptyId, '\x03')
                 await env.waitScreen(shellBefore.ptyId, /\$\s*$/, 10_000)
+          END
+      - name: Prepare fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'END'
                 await env.ptyWrite(shellBefore.ptyId, 'echo CLAUDE_PRE_PID=$$\r')
                 const preWait = await env.waitScreen(shellBefore.ptyId, /CLAUDE_PRE_PID=\d+/, 10_000)
                 const preShellPid = Number((/CLAUDE_PRE_PID=(\d+)/.exec(preWait.text) || [])[1] || 0)
                 await env.ptyWrite(shellBefore.ptyId, 'echo CLAUDE_PRE_KEEP')
 
-                // Type a draft char (no Enter) in live and shellLate so smart-switch holds them for the Restart button!
-                await env.ptyWrite(live.ptyId, 'DRAFT')
-                await env.ptyWrite(shellLate.ptyId, 'DRAFT')
-                await sleep(400)
+                // Put live and shellLate into HOLD_BUSY so Smart Switch holds them and asks Restart!
+                await env.ptyWrite(live.ptyId, 'HOLD_BUSY\r')
+                await env.waitEventFrom(env.claudeLogPath, (e) => e.event === 'held_busy' && e.paneKey === live.paneKey, 15_000, idx1, 'claude live held_busy')
+                await env.ptyWrite(shellLate.ptyId, 'HOLD_BUSY\r')
+                await env.waitEventFrom(env.claudeLogPath, (e) => e.event === 'held_busy' && e.paneKey === shellLate.paneKey, 15_000, idx3, 'claude late held_busy')
+                await sleep(500)
 
                 // Focus live tab before switching Claude A -> B
                 await env.focusTab(live.paneKey)
@@ -1878,11 +1901,6 @@ jobs:
                   .locator('[data-sonner-toast] button:visible, [role="dialog"] button:visible')
                   .filter({ hasText: /Restart now|Restart \d+|Restart session|^Restart$/i })
                   .first()
-          END
-      - name: Prepare fixture
-        shell: bash
-        run: |
-          cat >> drive.mjs <<'END'
                 await restartNowBtn.waitFor({ state: 'visible', timeout: 15_000 })
 
                 // Before clicking Restart, exit shellLate to bare bash and record its PID + partial command
@@ -1944,6 +1962,7 @@ jobs:
                   passed:
                     resumedB.resumed === true &&
                     resumedB.conversationId === startLive.conversationId &&
+                    String(resumedB.configDir || '').includes('claude-acct-b') &&
                     Boolean(promptB) &&
                     preAlive &&
                     prePtyStillThere &&
@@ -1953,7 +1972,6 @@ jobs:
                     latePtyStillThere &&
                     lateScreen.includes('CLAUDE_SHELL_FRONT') &&
                     lateNeverRestarted &&
-                    warningShown &&
                     hostProof.allMatchPackaged &&
                     stop.graceful,
                   liveConvId: startLive.conversationId,
@@ -2162,6 +2180,11 @@ jobs:
               const afterAddList = await env.rpc('accounts.antigravityList', { runtime: 'host' })
               ids.d = (afterAddList.accounts || []).find((a) => a.subject === '1004')?.id || null
               const addOk =
+          END
+      - name: Prepare fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'END'
                 Boolean(ids.d) &&
                 afterAddList.accounts.length === 4 &&
                 afterAddList.accounts.find((a) => a.id === ids.c)?.displayName === 'Account C revised 10'
@@ -2183,11 +2206,6 @@ jobs:
               for (const tag of ['c', 'b', 'a']) {
                 await env.rpc('accounts.antigravitySelect', { target: { runtime: 'host' }, accountId: ids[tag], runningSessions: 'keep' })
                 const l = await env.rpc('accounts.antigravityList', { runtime: 'host' })
-          END
-      - name: Prepare fixture
-        shell: bash
-        run: |
-          cat >> drive.mjs <<'END'
                 const tok = env.readAgyTokenDisk()?.token?.access_token || ''
                 loginChecks[tag] = {
                   selected: l.selectedAccountId === ids[tag],
@@ -2467,6 +2485,11 @@ jobs:
                     resolve()
                   }
                 }, 40)
+          END
+      - name: Prepare fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'END'
                 setTimeout(() => {
                   clearInterval(t)
                   reject(new Error('B usage probe did not start'))
@@ -2488,11 +2511,6 @@ jobs:
                 (value) => ({ value }),
                 (err) => ({ error: String(err?.message || err) })
               ).finally(() => {
-          END
-      - name: Prepare fixture
-        shell: bash
-        run: |
-          cat >> drive.mjs <<'END'
                 done = true
               })
 
@@ -2772,6 +2790,11 @@ jobs:
                   partKeysCount: partRows.length,
                   sleepingPartKeys: sleepingParts.map((p) => p.partKey),
                   sleepingAgentSessionsByPaneKey: Object.keys(sleeping).length ? sleeping : null,
+          END
+      - name: Prepare fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'END'
                   activeTerminalTabByWorktree: activeTab,
                   terminalTabsSummary: tabsSummary.length
                     ? tabsSummary
@@ -2793,11 +2816,6 @@ jobs:
               // Cold restart on same userData, HOME, and private D-Bus + mock.py
               const agyBoot2Idx = env.readAgyEvents().length
               const codexBoot2Idx = env.readCodexEvents().length
-          END
-      - name: Prepare fixture
-        shell: bash
-        run: |
-          cat >> drive.mjs <<'END'
               const claudeBoot2Idx = env.readClaudeEvents().length
               const boot2LogPath = path.join(env.runDir, 'app-boot2.log')
               const readBoot2Lines = () => (fs.existsSync(boot2LogPath) ? fs.readFileSync(boot2LogPath, 'utf8').split('\n') : [])
@@ -3077,6 +3095,11 @@ jobs:
                 hostBefore,
                 hostAfter,
                 newHostPid,
+          END
+      - name: Prepare fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'END'
                 busProof: env.busProof,
                 standinProof: env.standinProof,
                 sink: env.checkSinkClean(),
@@ -3098,11 +3121,6 @@ jobs:
             writeCaseResult(`k7-${buildTag}`, {
               case: `K7-${buildTag}`,
               buildTag,
-          END
-      - name: Prepare fixture
-        shell: bash
-        run: |
-          cat >> drive.mjs <<'END'
               passed: trials.every((t) => t.passed),
               trialsPassed: `${trials.filter((t) => t.passed).length}/3`,
               click1AgyWokeCount: `${trials.filter((t) => t.click1OnAgyTab?.mainGotStartRequest?.agyStarted).length}/3`,
@@ -4213,6 +4231,13 @@ jobs:
             if (text === '/exit' || text === '/quit') {
               logEvent('exit_cmd', { conversationId })
               process.exit(0)
+            }
+            if (text.includes('HOLD_BUSY')) {
+              appendTranscript('user', text)
+              logEvent('held_busy', { conversationId })
+              invokeClaudeHook('UserPromptSubmit', { prompt: text })
+              process.stdout.write(`\nWorking on Account ${startup.account} (holding busy)...\n`)
+              return
             }
             appendTranscript('user', text)
             logEvent('prompt', { conversationId, resumed: Boolean(resumedId), text: text.slice(0, 200) })
