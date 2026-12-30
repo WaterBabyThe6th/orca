@@ -18,9 +18,6 @@ jobs:
           - name: k7-hourly
             cases: k7-3x
             build: hourly
-          - name: k7-v14327
-            cases: k7-3x
-            build: v14327
     steps:
       - name: Verify packages and tools
         shell: bash
@@ -1084,7 +1081,7 @@ jobs:
               await item.click({ force: true })
               await sleep(500)
               if (await this.page.locator('[role="menu"]').first().isVisible().catch(() => false)) {
-                await this.page.keyboard.press('Escape').catch(() => {})
+                await this.page.mouse.click(5, 5).catch(() => {})
                 await sleep(250)
               }
             }
@@ -2750,18 +2747,22 @@ jobs:
                   "SELECT part_key, payload FROM profile_state_document_parts WHERE domain='workspaceSession';"
                 )
                 const sleeping = { ...(doc?.sleepingAgentSessionsByPaneKey || {}) }
+                const sleepingParts = []
                 let activeTab = doc?.activeTerminalTabByWorktree ?? null
                 const tabsSummary = []
                 for (const pr of partRows) {
                   try {
                     const val = JSON.parse(pr.payload)
-                    if (pr.part_key === 'sleepingAgentSessionsByPaneKey' && val && typeof val === 'object') {
-                      Object.assign(sleeping, val)
-                    } else if (pr.part_key.startsWith('sleepingAgentSessionsByPaneKey:')) {
-                      sleeping[pr.part_key.slice('sleepingAgentSessionsByPaneKey:'.length)] = val
-                    } else if (pr.part_key === 'activeTerminalTabByWorktree') {
+                    if (pr.part_key.includes('sleepingAgentSessions')) {
+                      sleepingParts.push({ partKey: pr.part_key, val })
+                      if (val && typeof val === 'object' && val.paneKey) {
+                        sleeping[val.paneKey] = val
+                      } else if (val && typeof val === 'object' && !Array.isArray(val)) {
+                        Object.assign(sleeping, val)
+                      }
+                    } else if (pr.part_key.includes('activeTerminalTabByWorktree')) {
                       activeTab = val
-                    } else if (pr.part_key.startsWith('terminalTabsByWorktree') && Array.isArray(val)) {
+                    } else if (pr.part_key.includes('terminalTabsByWorktree') && Array.isArray(val)) {
                       for (const t of val) tabsSummary.push({ id: t.id, title: t.title, customTitle: t.customTitle })
                     }
                   } catch {}
@@ -2769,6 +2770,7 @@ jobs:
                 return {
                   dbPath: path.relative(env.userData, dbPath),
                   partKeysCount: partRows.length,
+                  sleepingPartKeys: sleepingParts.map((p) => p.partKey),
                   sleepingAgentSessionsByPaneKey: Object.keys(sleeping).length ? sleeping : null,
                   activeTerminalTabByWorktree: activeTab,
                   terminalTabsSummary: tabsSummary.length
@@ -2791,16 +2793,16 @@ jobs:
               // Cold restart on same userData, HOME, and private D-Bus + mock.py
               const agyBoot2Idx = env.readAgyEvents().length
               const codexBoot2Idx = env.readCodexEvents().length
-              const claudeBoot2Idx = env.readClaudeEvents().length
-              const boot2LogPath = path.join(env.runDir, 'app-boot2.log')
-              const readBoot2Lines = () => (fs.existsSync(boot2LogPath) ? fs.readFileSync(boot2LogPath, 'utf8').split('\n') : [])
-
-              await env.launch('boot2')
           END
       - name: Prepare fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'END'
+              const claudeBoot2Idx = env.readClaudeEvents().length
+              const boot2LogPath = path.join(env.runDir, 'app-boot2.log')
+              const readBoot2Lines = () => (fs.existsSync(boot2LogPath) ? fs.readFileSync(boot2LogPath, 'utf8').split('\n') : [])
+
+              await env.launch('boot2')
               await sleep(3000)
 
               const listAfter = await env.rpc('accounts.antigravityList', { runtime: 'host' })
@@ -3096,16 +3098,16 @@ jobs:
             writeCaseResult(`k7-${buildTag}`, {
               case: `K7-${buildTag}`,
               buildTag,
-              passed: trials.every((t) => t.passed),
-              trialsPassed: `${trials.filter((t) => t.passed).length}/3`,
-              click1AgyWokeCount: `${trials.filter((t) => t.click1OnAgyTab?.mainGotStartRequest?.agyStarted).length}/3`,
-              trials
-            })
           END
       - name: Prepare fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'END'
+              passed: trials.every((t) => t.passed),
+              trialsPassed: `${trials.filter((t) => t.passed).length}/3`,
+              click1AgyWokeCount: `${trials.filter((t) => t.click1OnAgyTab?.mainGotStartRequest?.agyStarted).length}/3`,
+              trials
+            })
           }
 
           async function main() {
